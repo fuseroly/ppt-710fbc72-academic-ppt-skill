@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Evidence-linked academic slide plan",
+  "type": "object",
+  "required": ["schema_version", "case_id", "base_deck", "expected_slide_count", "sources", "slides"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "case_id": {"type": "string", "minLength": 1},
+    "base_deck": {"type": "string", "description": "Actual PPTX/POTX whose masters and layouts must be inherited."},
+    "replace_slides": {"type": "boolean", "default": true},
+    "expected_slide_count": {"type": "integer", "minimum": 1},
+    "defaults": {
+      "type": "object",
+      "properties": {
+        "body_font_size": {"type": "number", "minimum": 16},
+        "min_body_font_size": {"type": "number", "minimum": 16},
+        "table_font_size": {"type": "number", "minimum": 12},
+        "caption_font_size": {"type": "number", "minimum": 9},
+        "footer_font_size": {"type": "number", "minimum": 8},
+        "font_family": {"type": ["string", "null"], "description": "Null preserves theme inheritance; set only after a font audit."}
+      }
+    },
+    "sources": {"type": "array", "items": {"$ref": "#/$defs/sourceFile"}},
+    "slides": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/slide"}}
+  },
+  "$defs": {
+    "sourceFile": {
+      "type": "object",
+      "required": ["id", "path"],
+      "properties": {
+        "id": {"type": "string"},
+        "path": {"type": "string"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}
+      }
+    },
+    "sourceLocator": {
+      "type": "object",
+      "required": ["source_id", "locator"],
+      "properties": {
+        "source_id": {"type": "string"},
+        "locator": {"type": "string", "description": "PDF page plus section/figure/table/equation as applicable."},
+        "supports": {"type": "string", "description": "The exact slide claim or item supported."},
+        "quote": {"type": "string", "description": "Optional short verbatim excerpt; not a substitute for reading context."}
+      }
+    },
+    "bodyItem": {
+      "type": "object",
+      "required": ["text"],
+      "properties": {
+        "text": {"type": "string"},
+        "level": {"type": "integer", "minimum": 0, "maximum": 4},
+        "bullet": {"type": "boolean", "default": true},
+        "bold": {"type": "boolean"},
+        "italic": {"type": "boolean"},
+        "font_size": {"type": "number", "minimum": 16},
+        "space_after": {"type": "number", "minimum": 0}
+      }
+    },
+    "rect": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": {"type": "number", "minimum": 0, "maximum": 1},
+      "description": "Slide-relative [x,y,w,h]; x+w and y+h must not exceed 1."
+    },
+    "image": {
+      "type": "object",
+      "required": ["path", "source_id", "locator", "caption"],
+      "properties": {
+        "path": {"type": "string"},
+        "source_id": {"type": "string"},
+        "locator": {"type": "string"},
+        "caption": {"type": "string"},
+        "fit": {"enum": ["contain", "cover"], "default": "contain"},
+        "crop": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number", "minimum": 0, "maximum": 0.99}, "description": "Fractions removed from left, top, right, bottom."},
+        "rect": {"$ref": "#/$defs/rect"}
+      }
+    },
+    "table": {
+      "type": "object",
+      "required": ["data", "source_id", "locator"],
+      "properties": {
+        "data": {"type": "array", "minItems": 1, "items": {"type": "array", "minItems": 1}},
+        "source_id": {"type": "string"},
+        "locator": {"type": "string"},
+        "font_size": {"type": "number", "minimum": 12},
+        "rect": {"$ref": "#/$defs/rect"}
+      }
+    },
+    "slide": {
+      "type": "object",
+      "required": ["id", "kind", "title", "notes", "sources", "uncertainties"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^S[0-9]{2,}$"},
+        "kind": {"enum": ["title", "section", "content", "conclusion"]},
+        "layout": {"type": ["string", "integer", "null"], "description": "Prefer an exact name from template_audit.json; null invokes deterministic scoring."},
+        "layout_partname": {"type": "string", "description": "Unambiguous OOXML layout part from template_audit.json; preferred for multi-master templates."},
+        "master_index": {"type": "integer", "minimum": 0, "description": "Master index used together with a per-master layout index or name."},
+        "title": {"type": "string"},
+        "subtitle": {"type": "string"},
+        "claim": {"type": "string", "description": "One evidence-bounded message; do not repeat unsupported superlatives."},
+        "body": {"type": "array", "items": {"anyOf": [{"type": "string"}, {"$ref": "#/$defs/bodyItem"}]}},
+        "images": {"type": "array", "items": {"$ref": "#/$defs/image"}},
+        "tables": {"type": "array", "items": {"$ref": "#/$defs/table"}},
+        "notes": {"type": "string", "description": "Actual spoken script, not another bullet dump."},
+        "sources": {"type": "array", "items": {"$ref": "#/$defs/sourceLocator"}},
+        "uncertainties": {"type": "array", "items": {"type": "string"}},
+        "source_exempt": {"type": "boolean", "description": "Requires an explicit reason in uncertainties; factual slides should not be exempt."},
+        "content_rect": {"$ref": "#/$defs/rect"},
+        "body_rect": {"$ref": "#/$defs/rect"},
+        "image_rect": {"$ref": "#/$defs/rect"},
+        "table_rect": {"$ref": "#/$defs/rect"},
+        "footer_rect": {"$ref": "#/$defs/rect"},
+        "split_direction": {"enum": ["horizontal", "vertical"]},
+        "split_fraction": {"type": "number", "exclusiveMinimum": 0.2, "exclusiveMaximum": 0.8}
+      }
+    }
+  }
+}

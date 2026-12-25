@@ -1,0 +1,15 @@
+{
+  "case_id": "synthetic-interface-example",
+  "example_only": true,
+  "task": "Two-slide synthetic interface demonstration; this is not an official case or answer.",
+  "output_contract": {
+    "fields": {
+      "pptx_path": "Editable presentation path",
+      "pdf_path": "Real exported PDF path",
+      "previews": "Rendered PNG page paths",
+      "evidence": "Page-level source mapping path",
+      "status": "complete, partial, or failed",
+      "uncertainties": "Known scientific and rendering limitations"
+    }
+  }
+}
