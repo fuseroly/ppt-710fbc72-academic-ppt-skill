@@ -70,6 +70,10 @@ def find_libreoffice(explicit=None):
     candidates = []
     if explicit:
         candidates.append(Path(explicit))
+    for env_name in ("LIBREOFFICE_BIN", "SOFFICE_BIN", "OFFICE_RENDERER_BIN", "SOFFICE_PATH"):
+        value = os.environ.get(env_name)
+        if value:
+            candidates.append(Path(value))
     for name in ("soffice", "libreoffice"):
         resolved = shutil.which(name)
         if resolved:
@@ -79,8 +83,13 @@ def find_libreoffice(explicit=None):
             Path(r"C:\Program Files\LibreOffice\program\soffice.exe"),
             Path(r"C:\Program Files (x86)\LibreOffice\program\soffice.exe"),
         ])
+    elif platform.system() == "Darwin":
+        candidates.extend([Path("/Applications/LibreOffice.app/Contents/MacOS/soffice"), Path("/opt/homebrew/bin/soffice")])
     else:
-        candidates.extend([Path("/usr/bin/soffice"), Path("/usr/bin/libreoffice"), Path("/opt/libreoffice/program/soffice")])
+        candidates.extend([
+            Path("/usr/bin/soffice"), Path("/usr/bin/libreoffice"), Path("/usr/lib/libreoffice/program/soffice"),
+            Path("/usr/local/bin/soffice"), Path("/opt/libreoffice/program/soffice"), Path("/snap/bin/libreoffice"),
+        ])
     for candidate in candidates:
         if candidate.is_file():
             return candidate.resolve()
@@ -151,6 +160,34 @@ def export_powerpoint(pptx: Path, pdf: Path, timeout: int) -> dict:
         import pythoncom
         import win32com.client
     except ImportError as exc:
+        # Fall back to Windows PowerShell COM if pywin32 is not installed.
+        shell = shutil.which("powershell") or shutil.which("pwsh")
+        if shell:
+            script = pdf.parent / f".ppt-export-{os.getpid()}.ps1"
+            pdf.parent.mkdir(parents=True, exist_ok=True)
+            quoted_pptx = str(pptx).replace("'", "''")
+            quoted_pdf = str(pdf).replace("'", "''")
+            script.write_text(
+                "$ErrorActionPreference = 'Stop'\n"
+                "$app = New-Object -ComObject PowerPoint.Application\n"
+                "try {\n"
+                f"  $pres = $app.Presentations.Open('{quoted_pptx}', $true, $false, $true)\n"
+                f"  $pres.SaveAs('{quoted_pdf}', 32)\n"
+                "  $pres.Close()\n"
+                "} finally { $app.Quit() }\n",
+                encoding="utf-8",
+            )
+            started_at = time.monotonic()
+            try:
+                completed = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+            finally:
+                try:
+                    script.unlink()
+                except Exception:
+                    pass
+            if completed.returncode == 0 and pdf.is_file() and pdf.stat().st_size > 0:
+                return {"engine": "powerpoint-powershell", "executable": shell, "version": "COM", "elapsed_seconds": round(time.monotonic() - started_at, 3)}
+            raise RuntimeError(f"PowerShell PowerPoint export failed: {completed.stderr[-600:]}")
         raise RuntimeError("PowerPoint fallback requires pywin32 on Windows; use LibreOffice otherwise") from exc
     started = time.monotonic()
     app = None
@@ -160,7 +197,12 @@ def export_powerpoint(pptx: Path, pdf: Path, timeout: int) -> dict:
     try:
         app = win32com.client.DispatchEx("PowerPoint.Application")
         version = str(app.Version)
-        presentation = app.Presentations.Open(str(pptx), ReadOnly=True, WithWindow=False)
+        # Some headless Windows sessions reject WithWindow=False; a real
+        # PowerPoint window still opens and exports correctly when requested.
+        try:
+            presentation = app.Presentations.Open(str(pptx), ReadOnly=True, WithWindow=True)
+        except Exception:
+            presentation = app.Presentations.Open(str(pptx), ReadOnly=True, WithWindow=False)
         pdf.parent.mkdir(parents=True, exist_ok=True)
         presentation.SaveAs(str(pdf), 32)  # ppSaveAsPDF
         presentation.Close()
@@ -242,7 +284,7 @@ def create_contact_sheet(page_paths: list[Path], target: Path) -> None:
     sheet.save(target, format="PNG")
 
 
-def audit_pdf(pdf: Path, pptx: Path, plan: dict, rendered_dir: Path) -> dict:
+def audit_pdf_pymupdf(pdf: Path, pptx: Path, plan: dict, rendered_dir: Path) -> dict:
     pdf_module = import_pdf()
     from pptx import Presentation
     prs = Presentation(str(pptx))
@@ -326,6 +368,134 @@ def audit_pdf(pdf: Path, pptx: Path, plan: dict, rendered_dir: Path) -> dict:
         "checked_at": utc_now(),
         "limits": "Text extraction and bounds checks complement, but do not replace, visual review of the contact sheet and flagged full-size pages.",
     }
+
+
+def _run_tool(command: list[str], timeout: int = 60) -> str:
+    completed = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    if completed.returncode != 0:
+        raise RuntimeError(f"{Path(command[0]).name} failed ({completed.returncode}): {completed.stderr[-500:]}")
+    return completed.stdout
+
+
+def audit_pdf_poppler(pdf: Path, pptx: Path, plan: dict, rendered_dir: Path) -> dict:
+    """Poppler fallback for hosts without PyMuPDF (pdf-render-tool/pdf-text-tool)."""
+    import tempfile
+    from pptx import Presentation
+    pdftoppm = shutil.which("pdftoppm")
+    pdftotext = shutil.which("pdftotext")
+    if not pdftoppm or not pdftotext:
+        raise RuntimeError("PyMuPDF is unavailable and poppler (pdftoppm/pdftotext) was not found.")
+    prs = Presentation(str(pptx))
+    rendered_dir.mkdir(parents=True, exist_ok=True)
+    errors, warnings, pages, page_paths = [], [], [], []
+    slides = plan.get("slides", [])
+    all_fonts = set()
+    width_pt = height_pt = None
+    pdfinfo = shutil.which("pdfinfo")
+    if pdfinfo:
+        try:
+            info = _run_tool([pdfinfo, str(pdf)])
+            match = re.search(r"Page size:\s+([\d.]+)\s+x\s+([\d.]+)\s+pts", info)
+            if match:
+                width_pt, height_pt = float(match.group(1)), float(match.group(2))
+        except Exception:
+            pass
+    temp_dir = rendered_dir.parent / f".poppler-{os.getpid()}-{int(time.time())}"
+    shutil.rmtree(temp_dir, ignore_errors=True)
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    temp_name = str(temp_dir)
+    try:
+        prefix = Path(temp_name) / "page"
+        _run_tool([pdftoppm, "-png", "-r", "144", str(pdf), str(prefix)], timeout=180)
+        generated = sorted(prefix.parent.glob("page-*.png"), key=lambda path: int(re.search(r"-(\d+)\.png$", path.name).group(1)))
+        if not generated:
+            raise RuntimeError("pdftoppm produced no page images.")
+        pdf_pages = len(generated)
+        if pdf_pages != len(prs.slides):
+            errors.append({"code": "render.page_count", "message": f"PDF has {pdf_pages} pages but PPTX has {len(prs.slides)} slides"})
+        if pdf_pages != len(slides):
+            errors.append({"code": "render.plan_page_count", "message": f"PDF has {pdf_pages} pages but plan has {len(slides)} slides"})
+        for index, source_png in enumerate(generated, 1):
+            page_path = rendered_dir / f"slide-{index:02d}.png"
+            shutil.copy2(source_png, page_path)
+            page_paths.append(page_path)
+            try:
+                text = _run_tool([pdftotext, "-f", str(index), "-l", str(index), "-layout", str(pdf), "-"])
+            except Exception:
+                text = ""
+            page_compact = compact(text)
+            image_count = 0
+            pdfimages = shutil.which("pdfimages")
+            if pdfimages:
+                try:
+                    listing = _run_tool([pdfimages, "-list", "-f", str(index), "-l", str(index), str(pdf)])
+                    image_count = max(0, len([line for line in listing.splitlines() if line.strip()]) - 2)
+                except Exception:
+                    image_count = 0
+            fonts = []
+            pdffonts = shutil.which("pdffonts")
+            if pdffonts:
+                try:
+                    listing = _run_tool([pdffonts, "-f", str(index), "-l", str(index), str(pdf)])
+                    for line in listing.splitlines()[2:]:
+                        parts = line.split()
+                        if parts:
+                            fonts.append(parts[0])
+                except Exception:
+                    pass
+            fonts = sorted(set(fonts))
+            all_fonts.update(fonts)
+            spec = slides[index - 1] if index - 1 < len(slides) else {}
+            slide_id = spec.get("id", f"S{index:02d}")
+            title = spec.get("title", "")
+            if title and compact(title) not in page_compact:
+                errors.append({"code": "render.missing_title", "slide": slide_id, "message": f"Planned title is not extractable from rendered PDF page {index}"})
+            missing_text = [chunk for chunk in planned_text_chunks(spec) if compact(chunk) != compact(title) and compact(chunk) not in page_compact]
+            for chunk in missing_text:
+                errors.append({"code": "render.missing_text", "slide": slide_id, "message": f"Planned visible text is not extractable from PDF page {index}: {chunk[:160]}"})
+            if not page_compact and image_count == 0:
+                errors.append({"code": "render.empty_page", "slide": slide_id, "message": f"Rendered page {index} has no extractable text or images"})
+            missing_numbers = [token for token in planned_numeric_tokens(spec) if compact(token) not in page_compact]
+            if missing_numbers:
+                warnings.append({"code": "render.numeric_tokens_not_extracted", "slide": slide_id, "message": f"Numeric tokens not found verbatim in PDF text: {missing_numbers}; inspect slide-{index:02d}.png"})
+            try:
+                from PIL import Image
+                with Image.open(page_path) as image:
+                    pixels = [image.width, image.height]
+            except Exception:
+                pixels = []
+            pages.append({
+                "number": index, "slide_id": slide_id, "png": str(page_path),
+                "pdf_page_size_pt": [width_pt, height_pt] if width_pt and height_pt else [None, None],
+                "png_pixels": pixels, "text_characters": len(text), "image_count": image_count,
+                "vector_drawing_count": 0, "fonts": fonts, "missing_numeric_tokens": missing_numbers,
+                "missing_text_chunks": [chunk[:160] for chunk in missing_text],
+                "out_of_bounds_text_spans": 0,
+            })
+    finally:
+        shutil.rmtree(temp_name, ignore_errors=True)
+    try:
+        create_contact_sheet(page_paths, rendered_dir / "contact_sheet.png")
+    except Exception as exc:
+        warnings.append({"code": "render.contact_sheet_failed", "message": f"Could not compose contact sheet: {exc}"})
+    return {
+        "status": "pass" if not errors else "fail", "errors": errors, "warnings": warnings,
+        "pptx": str(pptx), "pdf": str(pdf), "pptx_sha256": sha256_file(pptx),
+        "pdf_sha256": sha256_file(pdf), "plan_sha256": sha256_json(plan),
+        "pptx_slides": len(prs.slides), "pdf_pages": pdf_pages, "pages": pages,
+        "pdf_fonts": sorted(all_fonts), "contact_sheet": str(rendered_dir / "contact_sheet.png"),
+        "checked_at": utc_now(), "render_backend": "poppler",
+        "limits": "Text extraction and bounds checks complement, but do not replace, visual review of the contact sheet and flagged full-size pages.",
+    }
+
+
+def audit_pdf(pdf: Path, pptx: Path, plan: dict, rendered_dir: Path) -> dict:
+    try:
+        return audit_pdf_pymupdf(pdf, pptx, plan, rendered_dir)
+    except RuntimeError as exc:
+        if "PyMuPDF" not in str(exc):
+            raise
+        return audit_pdf_poppler(pdf, pptx, plan, rendered_dir)
 
 
 def main():

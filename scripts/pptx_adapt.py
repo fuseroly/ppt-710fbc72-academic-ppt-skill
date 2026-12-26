@@ -24,7 +24,7 @@ from xml.etree import ElementTree as ET
 
 EMU_PER_INCH = 914400
 EMU_PER_POINT = 12700
-TOOL_VERSION = "1.0.0"
+TOOL_VERSION = "2.0.0"
 
 
 def utc_now() -> str:
@@ -248,6 +248,40 @@ def command_inspect_template(args) -> None:
     }, ensure_ascii=False))
 
 
+def chart_record(chart) -> dict:
+    """Read native chart categories and series values without inventing data."""
+    record = {"chart_type": "", "title": "", "categories": [], "series": []}
+    try:
+        record["chart_type"] = str(chart.chart_type).split(".")[-1].split(" ")[0]
+    except Exception:
+        pass
+    try:
+        if getattr(chart, "has_title", False) and chart.chart_title is not None:
+            record["title"] = chart.chart_title.text_frame.text
+    except Exception:
+        pass
+    try:
+        categories = []
+        for category in chart.plots[0].categories:
+            label = getattr(category, "label", None)
+            categories.append(label if label is not None else str(category))
+        record["categories"] = categories
+    except Exception as exc:
+        record["category_error"] = str(exc)
+    try:
+        for series in chart.series:
+            values = []
+            for value in series.values:
+                try:
+                    values.append(float(value))
+                except Exception:
+                    values.append(value)
+            record["series"].append({"name": str(series.name or ""), "values": values})
+    except Exception as exc:
+        record["series_error"] = str(exc)
+    return record
+
+
 def command_extract_pptx(args) -> None:
     _, Presentation, MSO_SHAPE_TYPE, _, _, _ = require_pptx()
     base = Path(args.base).resolve()
@@ -279,6 +313,13 @@ def command_extract_pptx(args) -> None:
                 data = [[cell.text for cell in row.cells] for row in shape.table.rows]
                 item["table"] = data
                 markdown.extend(["", f"### Table — {shape.name}", "", json.dumps(data, ensure_ascii=False)])
+            if getattr(shape, "has_chart", False):
+                try:
+                    record = chart_record(shape.chart)
+                    item["chart"] = record
+                    markdown.extend(["", f"### Chart — {shape.name}", "", json.dumps(record, ensure_ascii=False, indent=2)])
+                except Exception as exc:
+                    item["chart_error"] = str(exc)
             if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
                 try:
                     extension = shape.image.ext
@@ -412,19 +453,49 @@ def layout_choice(prs, spec: dict):
         types = [str(ph.placeholder_format.type) for ph in layout.placeholders]
         score = 0
         if kind == "title":
-            score += 12 if "title slide" in name else 5 if "title" in name else 0
-            score += 3 if any("SUBTITLE" in item for item in types) else 0
+            # The title slide must be a real cover layout. Do not reward content
+            # layouts merely because our subtitle/body is stored as text boxes.
+            if "title slide" in name:
+                score += 32
+            elif name.strip() in {"title", "title only", "封面", "标题页"}:
+                score += 18
+            elif "title" in name:
+                score += 6
+            if any("SUBTITLE" in item for item in types):
+                score += 8
+            if any("CENTER_TITLE" in item for item in types):
+                score += 6
+            if "content" in name:
+                score -= 8
+            if "blank" in name:
+                score -= 6
+            if score > best_score:
+                best, best_score = layout, score
+            continue
         if kind == "section":
             score += 10 if "section" in name else 0
         if has_body:
             score += 5 if any(any(t in item for t in ("BODY", "OBJECT", "TEXT")) for item in types) else -5
             score += 3 if "content" in name else 0
         if has_images:
-            score += 5 if any("PICTURE" in item for item in types) else 0
-            score += 3 if "picture" in name or "two content" in name else 0
+            # "Picture with Caption" puts the title at the bottom; avoid it for
+            # academic slides where a title must stay on top. Prefer two-column
+            # or a normal content placeholder with an image region.
+            if "picture with caption" in name:
+                score -= 12
+            if any("PICTURE" in item for item in types) and not has_body:
+                score += 4
+            if "picture" in name and not has_body and "with caption" not in name:
+                score += 2
+            if "two content" in name and has_body:
+                score += 8
+            if "title and content" in name and has_body:
+                score += 4
+            if "with caption" in name and has_body:
+                score -= 8
         if not has_body and not has_images and kind not in {"title", "section"}:
             score += 3 if "blank" in name else 0
-        if "blank" in name and (has_body or has_images):
+        if "blank" in name and (has_body or has_images) and kind not in {"title", "section"}:
             score -= 4
         if score > best_score:
             best, best_score = layout, score
@@ -486,6 +557,25 @@ def normalized_body_items(spec: dict) -> list[dict]:
     return items
 
 
+def fit_title_size(text: str, box_w, box_h, preferred: float = 40.0, minimum: float = 20.0) -> float:
+    """Choose the largest readable title size that is estimated to fit its box.
+
+    Uses the same conservative weighted-length rule as overflow_warning so the
+    builder's choice and the audit agree.
+    """
+    value = norm_text(text)
+    if not value:
+        return preferred
+    ems = weighted_length(value)
+    usable_w = max(72.0, float(box_w) / 12700.0)
+    usable_h = max(28.0, float(box_h) / 12700.0)
+    for size in range(int(preferred), int(minimum) - 1, -1):
+        lines = max(1, math.ceil(ems / max(1.0, usable_w / size)))
+        if lines <= 3 and lines * size * 1.18 <= usable_h * 1.08:
+            return float(size)
+    return float(minimum)
+
+
 def fill_title(slide, spec: dict, defaults: dict, Pt, slide_w, slide_h, fallbacks: list[str]):
     title = norm_text(spec.get("title"))
     shape = slide.shapes.title
@@ -496,6 +586,17 @@ def fill_title(slide, spec: dict, defaults: dict, Pt, slide_w, slide_h, fallback
     shape.name = f"AGENT_TITLE_{spec['id']}"
     title_size = spec.get("title_font_size", defaults.get("title_font_size"))
     family = spec.get("font_family", defaults.get("font_family"))
+    if title_size is None:
+        frame = shape.text_frame
+        fitted = fit_title_size(
+            title,
+            shape.width - frame.margin_left - frame.margin_right,
+            shape.height - frame.margin_top - frame.margin_bottom,
+        )
+        # Only override the template's inherited title size when the inherited
+        # size would clearly overflow the placeholder box.
+        if fitted < 36.0:
+            title_size = fitted
     if title_size is not None or family:
         for paragraph in shape.text_frame.paragraphs:
             for run in paragraph.runs:
@@ -677,7 +778,7 @@ def add_images(slide, spec, rect, defaults, Pt, output_dir, audit):
     if not images:
         return
     slide_w, slide_h = slide.part.package.presentation_part.presentation.slide_width, slide.part.package.presentation_part.presentation.slide_height
-    caption_h = int(float(defaults.get("caption_height_in", .34)) * EMU_PER_INCH)
+    caption_h = int(float(defaults.get("caption_height_in", .48)) * EMU_PER_INCH)
     gap = int(.06 * EMU_PER_INCH)
     for index, (image_spec, cell) in enumerate(zip(images, grid_cells(rect, len(images))), 1):
         if not isinstance(image_spec, dict) or not image_spec.get("path"):
@@ -749,17 +850,150 @@ def add_tables(slide, spec, rect, defaults, Pt, audit):
         audit.append({"rows": len(data), "columns": columns, "source_id": table_spec.get("source_id"), "locator": table_spec.get("locator")})
 
 
+def add_charts(slide, spec, rect, defaults, Pt, audit):
+    """Add native editable charts from explicit categories and series values."""
+    charts = spec.get("charts") or []
+    if not charts:
+        return
+    if len(charts) > 1 and any(not chart.get("rect") for chart in charts):
+        raise ValueError(f"{spec['id']}: multiple charts require explicit relative rect values")
+    try:
+        from pptx.chart.data import CategoryChartData
+        from pptx.enum.chart import XL_CHART_TYPE
+    except Exception as exc:
+        raise RuntimeError("python-pptx chart support is unavailable") from exc
+    chart_types = {
+        "column": XL_CHART_TYPE.COLUMN_CLUSTERED,
+        "bar": XL_CHART_TYPE.BAR_CLUSTERED,
+        "line": XL_CHART_TYPE.LINE_MARKERS,
+        "pie": XL_CHART_TYPE.PIE,
+        "area": XL_CHART_TYPE.AREA,
+        "scatter": XL_CHART_TYPE.XY_SCATTER,
+    }
+    slide_w = slide.part.package.presentation_part.presentation.slide_width
+    slide_h = slide.part.package.presentation_part.presentation.slide_height
+    for index, (chart_spec, cell_rect) in enumerate(zip(charts, grid_cells(rect, len(charts))), 1):
+        categories = [str(item) for item in (chart_spec.get("categories") or [])]
+        series = chart_spec.get("series") or []
+        if not categories or not series:
+            raise ValueError(f"{spec['id']} chart {index} requires categories and at least one series")
+        data = CategoryChartData()
+        data.categories = categories
+        for series_index, item in enumerate(series, 1):
+            values = item.get("values") or []
+            if len(values) != len(categories):
+                raise ValueError(f"{spec['id']} chart {index} series {item.get('name')!r} length does not match categories")
+            data.add_series(str(item.get("name") or f"Series {series_index}"), [float(v) for v in values])
+        own_rect = normalized_rect(chart_spec.get("rect"), slide_w, slide_h)
+        x, y, w, h = own_rect or cell_rect
+        chart_type_name = str(chart_spec.get("chart_type") or "column").casefold()
+        if chart_type_name not in chart_types:
+            raise ValueError(f"Unsupported chart_type {chart_type_name!r}; use {sorted(chart_types)}")
+        graphic = slide.shapes.add_chart(chart_types[chart_type_name], x, y, w, h, data)
+        graphic.name = f"AGENT_CHART_{spec['id']}_{index:02d}"
+        chart = graphic.chart
+        if norm_text(chart_spec.get("title")):
+            chart.has_title = True
+            chart.chart_title.text_frame.text = str(chart_spec["title"])
+            for paragraph in chart.chart_title.text_frame.paragraphs:
+                for run in paragraph.runs:
+                    style_run(run, float(defaults.get("chart_title_font_size", 13)), defaults.get("font_family"), Pt=Pt)
+        else:
+            chart.has_title = False
+        try:
+            chart.has_legend = bool(chart_spec.get("legend", len(series) > 1))
+            chart.legend.include_in_layout = False
+        except Exception:
+            pass
+        audit.append({
+            "chart_type": chart_type_name,
+            "categories": categories,
+            "series": [{"name": str(item.get("name") or ""), "values": list(item.get("values") or [])} for item in series],
+            "source_id": chart_spec.get("source_id"),
+            "locator": chart_spec.get("locator"),
+        })
+
+
+def _looks_like_prompt(text: str) -> bool:
+    value = norm_text(text).casefold()
+    return (not value) or any(token in value for token in ("click to", "单击此处", "点击此处", "添加日期", "添加页脚", "添加幻灯片编号"))
+
+
+def template_chrome_text(layout, marker: str) -> str:
+    """Read a non-prompt footer/date template string from the layout or its master."""
+    for scope in (layout, layout.slide_master):
+        try:
+            placeholders = scope.placeholders
+        except Exception:
+            continue
+        for placeholder in placeholders:
+            if marker not in str(placeholder.placeholder_format.type):
+                continue
+            text = norm_text(getattr(placeholder, "text", ""))
+            if not _looks_like_prompt(text):
+                return text
+    return ""
+
+
+def restore_chrome_placeholders(slide, layout) -> list[str]:
+    """Clone template footer/date/slide-number placeholders onto a new slide.
+
+    python-pptx does not copy these three placeholder types in add_slide; cloning
+    the target layout placeholder preserves the template's actual chrome instead
+    of replacing it with an added textbox.
+    """
+    restored = []
+    existing = {str(shape.placeholder_format.type) for shape in slide.placeholders}
+    for marker in ("FOOTER", "DATE", "SLIDE_NUMBER"):
+        if any(marker in item for item in existing):
+            continue
+        source = None
+        for placeholder in layout.placeholders:
+            if marker in str(placeholder.placeholder_format.type):
+                source = placeholder
+                break
+        if source is None:
+            continue
+        element = copy.deepcopy(source._element)
+        shape_ids = [shape.shape_id for shape in slide.shapes]
+        next_id = max(shape_ids or [0]) + 1
+        for node in element.iter():
+            if node.tag.split("}")[-1] == "cNvPr":
+                node.set("id", str(next_id))
+                break
+        slide.shapes._spTree.append(element)
+        shape = next(item for item in slide.shapes if item.shape_id == next_id)
+        # Footer static text may carry real template branding; date fields carry
+        # a stale cached sample date (e.g. 1/27/13) that must not leak into the deck.
+        if marker == "FOOTER":
+            chrome_text = template_chrome_text(layout, marker)
+            if chrome_text:
+                shape.text_frame.text = chrome_text
+        elif marker == "DATE":
+            try:
+                shape.text_frame.text = ""
+            except Exception:
+                pass
+        # Keep slide-number field elements untouched so Office can update them.
+        restored.append(marker)
+    return restored
+
+
 def source_footer(spec: dict, number: int) -> str:
     if norm_text(spec.get("footer")):
         return norm_text(spec["footer"])
     labels = []
+    seen_labels = set()
     for source in spec.get("sources") or []:
         source_id = source.get("source_id", source.get("id", "source"))
         locator = source.get("locator", "")
-        labels.append(norm_text(f"{source_id}: {locator}"))
+        label = norm_text(f"{source_id}: {locator}")
+        if label and label not in seen_labels:
+            seen_labels.add(label)
+            labels.append(label)
     footer = f"{number:02d} | " + ("; ".join(labels) if labels else "No source mapped")
-    if len(footer) > 190:
-        footer = footer[:177].rstrip() + "… [full map in notes]"
+    if len(footer) > 112:
+        footer = footer[:98].rstrip(" ;,") + "… [full map in notes]"
     return footer
 
 
@@ -767,13 +1001,27 @@ def add_footer(slide, spec, number, defaults, Pt):
     text = source_footer(spec, number)
     candidates = find_placeholder(slide, {"FOOTER"})
     if candidates:
-        shape = candidates[0]
-    else:
+        # Preserve template chrome instead of overwriting its footer text.
+        chrome = candidates[0]
+        chrome.name = f"TEMPLATE_FOOTER_{spec['id']}"
         slide_w = slide.part.package.presentation_part.presentation.slide_width
         slide_h = slide.part.package.presentation_part.presentation.slide_height
-        own_rect = normalized_rect(spec.get("footer_rect"), slide_w, slide_h)
-        rect = own_rect or (int(slide_w * .06), int(slide_h * .935), int(slide_w * .88), int(slide_h * .04))
-        shape = slide.shapes.add_textbox(*rect)
+        shape = slide.shapes.add_textbox(int(slide_w * .06), int(slide_h * .895), int(slide_w * .88), int(slide_h * .035))
+        shape.name = f"AGENT_SOURCE_{spec['id']}"
+        shape.text_frame.clear()
+        shape.text_frame.word_wrap = True
+        shape.text_frame.paragraphs[0].text = text
+        for run in shape.text_frame.paragraphs[0].runs:
+            style_run(run, min(8.0, float(defaults.get("footer_font_size", 9))), defaults.get("font_family"), Pt=Pt)
+        for paragraph in shape.text_frame.paragraphs:
+            paragraph.space_before = Pt(0)
+            paragraph.space_after = Pt(0)
+        return
+    slide_w = slide.part.package.presentation_part.presentation.slide_width
+    slide_h = slide.part.package.presentation_part.presentation.slide_height
+    own_rect = normalized_rect(spec.get("footer_rect"), slide_w, slide_h)
+    rect = own_rect or (int(slide_w * .06), int(slide_h * .935), int(slide_w * .88), int(slide_h * .04))
+    shape = slide.shapes.add_textbox(*rect)
     shape.name = f"AGENT_FOOTER_{spec['id']}"
     shape.text_frame.clear()
     shape.text_frame.word_wrap = True
@@ -827,6 +1075,7 @@ def validate_plan(plan: dict) -> list[dict]:
         references = list(slide.get("sources") or [])
         references.extend(slide.get("images") or [])
         references.extend(slide.get("tables") or [])
+        references.extend(slide.get("charts") or [])
         if references and not source_ids:
             issues.append({"code": "plan.empty_source_registry", "slide": slide_id, "message": "Sources are referenced but the global source registry is empty"})
         for source in references:
@@ -883,8 +1132,19 @@ def command_build(args) -> None:
     for index, spec in enumerate(plan["slides"], 1):
         spec = {"id": f"S{index:02d}", **spec}
         layout, selection_reason = layout_choice(prs, spec)
+        # A cover uses the layout's subtitle placeholder; do not add a second
+        # body textbox on top of it when the plan still carries body lines.
+        is_cover = str(spec.get("kind", "")).casefold() == "title" or str(spec.get("role", "")).casefold() == "title"
+        has_subtitle_slot = any("SUBTITLE" in str(ph.placeholder_format.type) for ph in layout.placeholders)
+        if is_cover and has_subtitle_slot:
+            if not norm_text(spec.get("subtitle")):
+                cover_parts = [norm_text(spec.get("claim"))] + [norm_text(item.get("text") if isinstance(item, dict) else item) for item in (spec.get("body") or [])]
+                spec["subtitle"] = " · ".join(part for part in cover_parts if part)
+            spec["claim"] = ""
+            spec["body"] = []
         slide = prs.slides.add_slide(layout)
         fallbacks = []
+        chrome_restored = restore_chrome_placeholders(slide, layout)
         title_shape = fill_title(slide, spec, defaults, Pt, slide_w, slide_h, fallbacks)
         fill_subtitle(slide, spec, defaults, Pt, fallbacks)
         content_rect = normalized_rect(spec.get("content_rect"), slide_w, slide_h) or default_content_rect(slide, title_shape, slide_w, slide_h)
@@ -898,28 +1158,39 @@ def command_build(args) -> None:
         has_body = bool(normalized_body_items(spec))
         has_images = bool(spec.get("images"))
         has_tables = bool(spec.get("tables"))
+        has_charts = bool(spec.get("charts"))
         body_rect = normalized_rect(spec.get("body_rect"), slide_w, slide_h)
         image_rect = normalized_rect(spec.get("image_rect"), slide_w, slide_h)
         table_rect = normalized_rect(spec.get("table_rect"), slide_w, slide_h)
+        chart_rect = normalized_rect(spec.get("chart_rect"), slide_w, slide_h)
         if has_body and has_images and picture_shape is None and body_rect is None and image_rect is None:
             body_rect, image_rect = split_rect(shape_rect(body_shape) if body_shape is not None else content_rect, spec.get("split_direction", "horizontal"), float(spec.get("split_fraction", .48)))
             body_shape = None
             fallbacks.append("single-content-placeholder:split-text-and-figure-regions")
-        if has_body and has_tables and not has_images and table_rect is None and body_rect is None:
+        if has_body and has_tables and not has_images and not has_charts and table_rect is None and body_rect is None:
             body_rect, table_rect = split_rect(shape_rect(body_shape) if body_shape is not None else content_rect, "vertical", float(spec.get("split_fraction", .46)))
             body_shape = None
             fallbacks.append("single-content-placeholder:split-text-and-table-regions")
+        if has_body and has_charts and not has_images and not has_tables and chart_rect is None and body_rect is None:
+            body_rect, chart_rect = split_rect(shape_rect(body_shape) if body_shape is not None else content_rect, "vertical", float(spec.get("split_fraction", .46)))
+            body_shape = None
+            fallbacks.append("single-content-placeholder:split-text-and-chart-regions")
         if has_images and has_tables and (image_rect is None or table_rect is None):
             raise ValueError(f"{spec['id']}: combined images and tables require explicit image_rect and table_rect")
+        if has_charts and (has_images or has_tables) and (chart_rect is None or (has_images and image_rect is None) or (has_tables and table_rect is None)):
+            raise ValueError(f"{spec['id']}: combined charts with images/tables require explicit rects")
         if has_body:
             fill_body(slide, spec, body_shape if body_rect is None else None, body_rect or (shape_rect(body_shape) if body_shape is not None else content_rect), defaults, Pt, fallbacks)
         image_audit = []
         table_audit = []
+        chart_audit = []
         if has_images:
             rect = image_rect or (shape_rect(picture_shape) if picture_shape is not None else content_rect)
             add_images(slide, spec, rect, defaults, Pt, output_dir, image_audit)
         if has_tables:
             add_tables(slide, spec, table_rect or content_rect, defaults, Pt, table_audit)
+        if has_charts:
+            add_charts(slide, spec, chart_rect or content_rect, defaults, Pt, chart_audit)
         add_footer(slide, spec, index if replace else original_slide_count + index, defaults, Pt)
         fill_notes(slide, spec)
         selected_item = {
@@ -930,19 +1201,26 @@ def command_build(args) -> None:
             "master_partname": str(layout.slide_master.part.partname),
             "selection_reason": selection_reason,
             "fallbacks": fallbacks,
+            "chrome_restored": chrome_restored,
         }
         selected.append(selected_item)
         all_changes.extend(f"{spec['id']}: {item}" for item in fallbacks)
+        if chrome_restored:
+            all_changes.append(f"{spec['id']}: restored template chrome placeholders {', '.join(chrome_restored)}")
         evidence_slides.append({
             **selected_item,
+            "role": spec.get("role", spec.get("kind", "")),
             "title": spec.get("title", ""),
             "claim": spec.get("claim", ""),
             "body": normalized_body_items(spec),
             "images": image_audit,
             "tables": table_audit,
+            "charts": chart_audit,
             "sources": spec.get("sources") or [],
+            "evidence": spec.get("evidence") or [],
             "uncertainties": spec.get("uncertainties") or [],
             "speaker_notes": spec.get("notes", ""),
+            "source_slide_number": spec.get("source_slide_number"),
         })
     temporary = output.with_name(output.stem + ".tmp" + output.suffix)
     prs.save(str(temporary))
@@ -1048,7 +1326,7 @@ def validate_deck(plan: dict, base: Path, output: Path) -> dict:
         errors.append({"code": "deck.slide_count", "message": f"PPTX has {len(prs.slides)} slides; plan has {planned_count}"})
     if not replace and offset < 0:
         errors.append({"code": "deck.slide_count", "message": "Appended deck has fewer slides than planned"})
-    metrics = {"slides": len(prs.slides), "native_layout_slides": 0, "source_mapped_slides": 0, "notes_slides": 0, "pictures": 0, "tables": 0}
+    metrics = {"slides": len(prs.slides), "native_layout_slides": 0, "source_mapped_slides": 0, "notes_slides": 0, "pictures": 0, "tables": 0, "charts": 0}
     for plan_index, spec in enumerate(plan.get("slides", [])):
         actual_index = plan_index + max(0, offset)
         slide_id = spec.get("id", f"S{plan_index + 1:02d}")
@@ -1104,6 +1382,8 @@ def validate_deck(plan: dict, base: Path, output: Path) -> dict:
                     errors.append(issue)
             if shape.shape_type == MSO_SHAPE_TYPE.TABLE:
                 metrics["tables"] += 1
+            if shape.shape_type == MSO_SHAPE_TYPE.CHART:
+                metrics["charts"] += 1
         for source in sources:
             if not norm_text(source.get("locator")):
                 errors.append({"code": "evidence.missing_locator", "slide": slide_id, "message": "A source lacks page/section/figure/table locator"})

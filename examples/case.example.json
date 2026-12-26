@@ -1,15 +1,20 @@
 {
   "case_id": "synthetic-interface-example",
   "example_only": true,
-  "task": "Two-slide synthetic interface demonstration; this is not an official case or answer.",
+  "task": "Synthetic interface demonstration only; not an official case, not an answer, and not a scientific result.",
+  "audience": "example audience",
+  "duration_minutes": 5,
+  "language": "en",
+  "slide_count": 2,
   "output_contract": {
+    "type": "object",
     "fields": {
-      "pptx_path": "Editable presentation path",
-      "pdf_path": "Real exported PDF path",
-      "previews": "Rendered PNG page paths",
-      "evidence": "Page-level source mapping path",
+      "pptx_path": "Editable presentation path (synthetic interface example)",
+      "pdf_path": "Real exported PDF path (synthetic interface example)",
+      "previews": "Rendered PNG page paths (synthetic interface example)",
+      "evidence": "Page-level source mapping path (synthetic interface example)",
       "status": "complete, partial, or failed",
-      "uncertainties": "Known scientific and rendering limitations"
+      "uncertainties": "Known limitations; all placeholder values must be replaced in a real case"
     }
   }
 }

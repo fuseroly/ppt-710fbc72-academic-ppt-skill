@@ -1,152 +1,159 @@
-# Academic PPT Template & Layout Adaptation Skill
+# 学术 PPT 模板与格式适配 Skill
 
-一个面向 Agent 的文本型 Skill：将真实论文、科研材料或起始演示稿组织为**模板原生、证据可追溯、可编辑、可渲染复核**的学术汇报。作品本体不包含任何正式测试案例、预生成答案或二进制文档。
+一个面向真实科研工作流的本地 Skill：把**实际论文、补充材料和/或起始演示稿**适配到**指定学术 PPT 模板**，交付可编辑 PPTX、真实导出的 PDF/PNG、逐页证据映射、讲稿备注与完整审计记录。它不是“把文字塞进新主题”，也不会用截图、假 PDF 或缩小到不可读的字号制造完成假象。
 
-## 1. 适用条件
+## 适用场景
 
-- 输入包含实际科研材料，以及指定的 `.pptx` / `.pptm` / `.potx` / `.potm` 模板或起始 deck。
-- 需要保留固定页数、受众、时长、语言、输出契约、页级来源和不确定性。
-- 运行环境提供 Python 3.10+，并可安装或已安装 `requirements.txt` 中的依赖。
-- 完整 PDF/PNG 交付需要 LibreOffice；Windows 也支持本机 Microsoft PowerPoint + pywin32 备选。
+- 给定论文 PDF + 目标模板，生成固定页数、固定受众/时长的学术汇报（`generate` 路线）；
+- 给定起始演示稿 + 目标模板，保留原有页序、关键数字、图表和备注，重新套入目标模板母版/版式（`adapt` 路线）；
+- 给定现有演示稿，只修改任务点名的页面/文字/备注，其他页 XML 与模板关系保持原样（`edit` 路线）；
+- 需要批量核对模板继承、版式映射、字体颜色、图表比例、文本边界、数字可追溯性与真实渲染的任务。
 
-不适用于：要求伪造缺失材料、只输出不可编辑页面截图、或在未提供指定模板时声称已继承该模板。模板或渲染器缺失时必须交付诚实的部分结果。
+不适用：需要虚构数据、绕过来源核验、或没有真实模板/材料却要求冒充指定案例的场合。
 
-## 2. 安装与快速检查
+## 快速开始
 
-```bash
-python -m pip install -r requirements.txt
-python scripts/pptx_adapt.py --help
-python scripts/pdf_materials.py --help
-python scripts/render_deck.py --help
-```
-
-依赖：
-
-| 组件 | 用途 | 版本范围 |
-|---|---|---|
-| `python-pptx` | 原生 layout/master、可编辑文本/表格、图片、备注 | `>=1.0,<2` |
-| `PyMuPDF` | PDF 文本、裁剪、PDF 检查与 PNG 渲染 | `>=1.24,<2` |
-| `Pillow` | 图像裁切与联系表 | `>=10,<14` |
-| LibreOffice | 首选真实 Office PDF 渲染器 | 使用运行环境提供版本 |
-| `pywin32`（可选） | Windows PowerPoint COM 备选 | `>=306`，仅本地备选 |
-
-所有运行时二进制产物写入工作/输出目录，不会进入文本型 Skill 包。
-
-## 3. 一次完整调用
-
-以下路径以平台契约为例；实际文件名必须从 `/input` 和 `case.json` 确认。
+在平台运行时（输入在 `/input`、工作区 `/app/work`、输出 `/app/output`、Skill 在 `/skills/weekly-skill`）：
 
 ```bash
-# 1) 实际输入、output_contract、模板母版和起始 deck
-python scripts/pptx_adapt.py inspect-case \
+python /skills/weekly-skill/scripts/run.py --version
+
+# 1) 自动发现输入并生成可编辑草稿计划
+python /skills/weekly-skill/scripts/run.py prepare \
   --case /input/case.json --input-dir /input \
-  --out /app/work/input_inventory.json
-python scripts/pptx_adapt.py inspect-template \
-  --base /input/template.pptx --out /app/work/template_audit.json
-python scripts/pptx_adapt.py extract-pptx \
-  --base /input/starting-deck.pptx --outdir /app/work/starting-deck
+  --workdir /app/work --output-dir /app/output
 
-# 2) 实际论文全文、页面图和原始图表
-python scripts/pdf_materials.py extract \
-  --pdf /input/paper.pdf --outdir /app/work/paper --render
-python scripts/pdf_materials.py crop \
-  --pdf /input/paper.pdf --page 5 --rect 60 210 500 490 \
-  --out /app/work/figure-2.png --dpi 220
+# 2) 由 Agent 阅读 source_digest.md / case_brief.md，修订 /app/work/deck_plan.json
+#    （edit 路线则创建 /app/work/edit_ops.json，而不是改正文）
 
-# 3) 先创建空计划；Agent 阅读全文后填写科学内容与来源
-python scripts/pptx_adapt.py init-plan \
-  --case /input/case.json --base /input/template.pptx \
-  --slides 8 --out /app/work/deck_plan.json
+# 3) 构建、真实渲染、审计并写出 result.json
+python /skills/weekly-skill/scripts/run.py deliver \
+  --case /input/case.json --workdir /app/work --output-dir /app/output \
+  --engine auto
 
-# 4) 模板原生重建及结构检查
-python scripts/pptx_adapt.py build \
-  --plan /app/work/deck_plan.json --out /app/output/presentation.pptx
-
-# 5) 真实 PDF 与逐页 PNG
-python scripts/render_deck.py \
-  --pptx /app/output/presentation.pptx --plan /app/work/deck_plan.json \
-  --pdf /app/output/presentation.pdf --rendered-dir /app/output/rendered \
-  --report /app/output/render_report.json --engine auto --strict
-
-# 6) 按原始 output_contract 生成结果
-python scripts/pptx_adapt.py finalize \
-  --case /input/case.json --plan /app/work/deck_plan.json \
-  --output-dir /app/output --status complete
+# 4) 只读检查状态（不重建）
+python /skills/weekly-skill/scripts/run.py check \
+  --case /input/case.json --workdir /app/work --output-dir /app/output --strict
 ```
 
-`init-plan` 只生成空接口，不会生成论文答案。第 3 步后必须阅读并编辑 `deck_plan.json`；计划 schema 为 [`references/deck_plan.schema.json`](references/deck_plan.schema.json)。
+`prepare` 的产物：
 
-## 4. 页级计划接口
+- `/app/work/deck_plan.json`：**唯一构建输入**，包含每页标题、claim、body、图片/表格/图表、notes、sources、evidence、uncertainties；
+- `/app/work/outline.json`：人类可读摘要，不参与构建；
+- `/app/work/source_digest.md`：精简证据摘要（逐字引文 + 页码/图/表定位），避免把整篇论文读入上下文；
+- `/app/work/case_brief.md`、`input_inventory.json`、`materials_index.json`、`template_manifest.json`；
+- 输出目录立即有结构骨架 `result.json`。
 
-每个 `slides[]` 条目包含：
+`deliver` 的产物（均在 `/app/output`）：
 
-| 字段 | 含义与要求 |
+- `presentation.pptx`（可编辑、使用目标模板真实 master/layout/theme）；
+- `presentation.pdf`（实际导出）；
+- `rendered/slide-XX.png`（144 dpi 逐页 PNG）、`rendered/contact_sheet.png`；
+- `evidence_map.json`、`speaker_notes.md`（同时嵌入 PPTX 备注）；
+- `template_manifest.json`、`template_inheritance.json`、`layout_mapping.json`；
+- `validation_report.json`、`render_report.json`、`page_audit.json`、`requirements.json`、`coverage.json`、`font_audit.json`、`consistency_scan.json`、`gain_report.json`；
+- `change_log.json`、`version_records.json`、`run_manifest.json`、`deck_plan.json`、`outline.json`、`source_digest.md`；
+- `result.json`、`result_full.json`（`result.json` 优先，且包含原始 `output_contract` 全部字段）。
+
+## 三条路线
+
+### `generate`：论文 → 主题模板
+
+`prepare` 识别 PDF/文本材料与目标模板，自动抽取标题、候选句子、图表题注与页面定位，生成 `deck_plan.json` 草稿。Agent 依据 `source_digest.md` 修订关键页：标题写成可辩护的主张、关键数字回到原文、限制写清楚、图表放在讨论它的页面。最终 `deliver` 只以目标模板的原生母版/版式构建。
+
+### `adapt`：起始 deck → 目标模板
+
+保留起始 deck 的页序、标题、正文、关键数字、原备注、图片/表格/图表；用目标模板重新排版。模板主题字体/颜色、master/layout 字节级保留；若目标模板缺少所需占位符，代码使用可编辑 textbox/图片区域 fallback 并在 `run_manifest.json`、`layout_mapping.json` 记录，不偷换母版。起始 deck 的图片与表格按比例/数据保留，不会因为“适配模板”变成一张整页截图。
+
+### `edit`：现有 deck 定点修改
+
+`prepare` 会生成 `edit_ops.template.json`。复制为 `edit_ops.json` 并只填写任务要求的操作：
+
+```json
+{
+  "operations": [
+    {"op": "set_title", "slide": 4, "text": "新的页标题"},
+    {"op": "set_notes", "slide": 7, "text": "补充讲述行业周期的备注"},
+    {"op": "replace_text", "slide": 2, "find": "旧数字", "replace": "新数字"}
+  ]
+}
+```
+
+支持 `set_title`、`set_body`、`replace_text`、`set_notes`、`delete_slide`、`reorder`、`add_slide`。未指定页面保持原始 slide XML、关系、master/layout/theme 不变；`edit_report.json` 记录 `preserved_slides` 与 `modified_slides`。`deliver` 会把已应用操作同步到计划/审计，因此修改后的标题/备注不会误报为渲染不一致。
+
+## 设计要点
+
+1. **证据计划优先于排版**：每页的 `claim`、`body`、图片/表格/图表、`notes` 都由 `sources` 和 `evidence` 约束；`result.json` 中保留逐页 `acceptance` 六要素（主线、页结构、图表引用、讲解逻辑、模板约束、导出渲染）。
+2. **真实模板继承**：`pptx_adapt.py` 从目标 PPTX/POTX 打开，删除示例页关系但保留全部 master/layout/theme/tableStyles；每页使用真实 layout；构建后比较模板部件哈希与主题字体/颜色，验证 `template_preserved`。`edit` 路线则以起始 deck 为 base，未改页关系保持。
+3. **确定性排版与降级**：`layout` 为空时按内容类型评分选择原生 layout；标题按占位框自动选择可读字号（标题下限 20 pt，正文下限 16 pt，表格 ≥12 pt）；图片 `contain` 保持比例；表格为原生可编辑表格；图表为原生 chart 数据；题注、页脚来源定位完整保留。
+4. **真实导出的闭环**：Linux 优先 LibreOffice；Windows 依次尝试 LibreOffice、PowerPoint COM（pywin32，缺失时 PowerShell COM）；PDF 审计优先 PyMuPDF，无 PyMuPDF 时使用 poppler 的 `pdftoppm`/`pdftotext`。任何一步不可用都会保留真实错误与 `partial/failed`，不创建占位预览。
+5. **契约与状态**：`audit_result.py` 解析 JSON Schema/字段表/列表/键值对等多种 `output_contract` 结构，并映射常见别名（包括中文字段名）；无法映射的字段保留 `null`、自动降级 `partial`。`complete` 只由真实产物、模板继承、渲染和契约共同支持。
+6. **可恢复**：`prepare` 立即写结果骨架；`deliver` 将旧产物归档到 `/app/work/output_archive/<时间戳>/`；每次构建写输入/输出哈希、耗时、fallback 与修改记录；重复运行不会覆盖丢失上一版证据。
+
+## 常见失败处理
+
+| 现象 | 处置 |
 |---|---|
-| `id`, `kind` | 稳定页 ID；`title/section/content/conclusion` 类型 |
-| `layout` | `template_audit.json` 中的真实 layout 名称或索引；`null` 使用确定性评分选择 |
-| `title`, `claim` | 页级主张及其证据有界概括；不把推断写成观察 |
-| `body` | 可编辑短项目；支持层级、bullet、粗体、字号和段后距 |
-| `images` | 实际图像路径、原始图号/页码、题注、`contain/cover` 与可选裁剪 |
-| `tables` | 可编辑二维单元格数据及来源定位 |
-| `sources` | `source_id`、页/章节/图/表定位、支撑对象、可选短原文 |
-| `notes` | 实际讲稿及过渡，同时写入 PPTX 备注和 Markdown |
-| `uncertainties` | 该页的不确定性、来源冲突或推断边界 |
-| `*_rect` | 可选相对页面分区 `[x,y,w,h]`，避免多元素重叠 |
+| 模板缺失/打不开 | 记录真实错误，`partial`；不能用默认模板冒充指定模板。 |
+| 缺少所需 layout/占位符 | 选最接近原生 layout；使用可编辑 textbox/图片区域 fallback 并记录。 |
+| 文本估计溢出 | 拆分页面、精炼文字、合理使用 `body_rect`；不得低于字号下限或隐藏文本。 |
+| 图片坏链/拉伸 | 从源 PDF/起始 deck 重新提取；`contain` 保比例；无法修复则删除并记入 `uncertainties`。 |
+| PDF 无文本层 | 对实际页面做 OCR，保留 OCR 不确定性；关键数字回看页面图像。 |
+| 字体缺失/被替换 | 读 `font_audit.json` 与渲染报告中的实际字体；优先主题继承，显式替换须记录并重渲染。 |
+| 渲染器不可用/超时 | 保留 PPTX、证据与报告，状态 `partial/failed`，写明未完成的检查，不造 PDF/PNG。 |
+| 契约字段不识别 | 保留 `null` 并 `partial`；查看 `result_full.json`、`validation_report.json`，不复制假值。 |
+| 来源冲突 | 并列记录值、定位和不确定性，不擅自选择“方便”的值。 |
 
-默认 `font_family: null` 保留主题字体。正文下限 16 pt、表格下限 12 pt；低于下限时构建失败。图片默认等比 `contain`，`cover` 和 `crop` 均生成有记录的派生素材，不拉伸原图。
+## 依赖与环境
 
-## 5. 输出与证据
+- Python 3.10+（本地实测 3.15.2）；
+- `python-pptx`、`Pillow`（必需）；
+- `PyMuPDF`（推荐；缺失时 PDF 审计回退 poppler）；
+- LibreOffice（Linux 推荐，命令 `soffice`/`libreoffice`），或 Windows PowerPoint + `pywin32`（可选 PowerShell COM 备选）；
+- poppler `pdftoppm`/`pdftotext`（PyMuPDF 不可用时必需；评测资源中的 pdf-render-tool/pdf-text-tool 即此用途）。
 
-标准 `/app/output`：
+安装依赖：
+
+```bash
+python -m pip install -r /skills/weekly-skill/requirements.txt
+```
+
+可用环境变量 `LIBREOFFICE_BIN` / `SOFFICE_BIN` / `OFFICE_RENDERER_BIN` 指定非 PATH 的渲染器路径。
+
+## 文件结构
 
 ```text
-presentation.pptx          可编辑演示，所有页继承 base deck 的原生 layout/master
-presentation.pdf           从该 PPTX 真实导出
-rendered/slide-*.png       从 PDF 逐页渲染
-rendered/contact_sheet.png 整册视觉检查入口
-deck_plan.json             最终页级计划的文本副本，支撑复跑
-evidence_map.json          实际页码—主张—图表—来源—不确定性映射
-speaker_notes.md           与内嵌备注一致的讲稿
-run_manifest.json          输入/输出 SHA-256、版本、实际耗时、layout/fallback/修改
-validation_report.json     结构、继承、来源、边界、图片比例、文本估计检查
-render_report.json         渲染器、PDF 页数/字体、标题/数字/空白页/越界检查
-result.json                case_id、全部 output_contract 字段、真实状态与限制
+.
+├── SKILL.md                         # Skill 主入口与 Agent 操作协议
+├── README.md                        # 本说明
+├── SUBMISSION.md                    # 好任务 / 好作品 / 好效果说明
+├── TESTING.md                       # 本地测试记录、命令与边界
+├── GITHUB_URL.txt                   # 公开仓库地址（第一行）
+├── requirements.txt
+├── scripts/
+│   ├── run.py                       # prepare / deliver / finalize / check
+│   ├── auto_plan.py                 # 输入发现、材料提取、摘要与草稿计划
+│   ├── pptx_adapt.py                # 模板审计、原生重建、验证
+│   ├── pptx_edit.py                 # 对象级编辑
+│   ├── pdf_materials.py             # PDF 页面/文本/图表裁剪
+│   ├── render_deck.py               # 真实导出、PDF/PNG 审计
+│   ├── audit_result.py              # 最终逐页审计与契约映射
+│   └── self_test.py                 # 合成接口与负向测试
+├── references/
+│   └── deck_plan.schema.json
+└── examples/
+    ├── case.example.json
+    ├── deck_plan.example.json
+    └── result.example.json
 ```
 
-结构和渲染脚本不能证明科学陈述正确；科学正确性来自 Agent 对 `fact_table.json`、原文和图表的逐项核对。文本提取警告也必须结合 PNG 视觉检查处理。
+## 验证与边界
 
-## 6. `output_contract` 与状态
+本地测试使用**动态生成的合成材料**和一个真实年度报告/起始 deck 的模拟适配用例，覆盖：`generate`/`adapt`/`edit` 三路线、真实 PowerPoint COM 导出、逐页 PNG/联系表、契约字段别名、模板继承、数字与证据、重复运行、缺图/小字号负向拒绝、无 PyMuPDF 的 poppler 回退。详见 `TESTING.md`。
 
-`finalize` 支持以下常见 contract 形式：顶层字段字典、`fields`、`properties`、`required` 列表，或含 `name/key/id` 的字段列表。常见字段名会映射到实际产物；特殊字段通过 `--overrides /app/work/result_overrides.json` 提供。
+这些是工程与可靠性证据，不代表隐藏案例的官方评分；使用效果需在平台相同输入与渲染环境的标准对照中检验。本提交不预造平台 benchmark、评分或“优于基础 Agent”的差异数字。正式评分以 `playground submit` 后的平台结果为准。
 
-状态规则：
+## 版本
 
-- `complete`：必需产物存在、结构/渲染无错误、契约字段均有真实值，且 PPTX、PDF、计划、manifest、报告和预览的哈希/页数属于同一版本。
-- `partial`：部分产物可用，但缺失、验证错误或未解析字段仍存在；`downgrade_reasons` 和 `unresolved_contract_fields` 明示原因。
-- `failed`：无法形成主要结果；仍应保留可用日志和不确定性说明。
-
-即使用户请求 `complete`，脚本也会在条件不足时降级。不要用 overrides 伪造状态、哈希、软件版本或检查结果。
-
-## 7. 自测与复验
-
-```bash
-# 结构测试；缺渲染时必须得到 partial
-python scripts/self_test.py --workdir /tmp/ppt-skill-structural
-
-# 有 LibreOffice 的环境
-python scripts/self_test.py --workdir /tmp/ppt-skill-render --render --engine libreoffice
-
-# Windows 本机 PowerPoint 备选（需 pywin32）
-python scripts/self_test.py --workdir C:\Temp\ppt-skill-render --render --engine powerpoint
-```
-
-自测动态生成合成模板、单页 PDF 和三页计划，覆盖标题、图文、表格、内嵌备注、来源映射、图片比例、真实渲染和契约字段；另含缺失图片与低于字号下限的负向测试。所有科学文字均为合成测试夹具，不是正式案例或研究结果。
-
-## 8. 限制与维护
-
-- `python-pptx` 不能认证学术内容，也不能保证每种第三方模板的特殊 SmartArt/动画/字体度量；复杂元素须保留原生 layout 并视觉复核。
-- 文本溢出估计不是排版引擎；真实 PDF/PNG 与人工视觉检查是必要环节。
-- PowerPoint COM 备选无法强制超时，报告中会明确标记；正式 Linux 环境优先 LibreOffice。
-- 多图与表格混排需要显式相对分区，避免不可靠的自动堆叠。
-- 构建器只支持模板原生重建，不支持伪装成追加页的对象保留型原地编辑；案例若要求保留复杂原对象，须采用可验证的案例专用方法或报告限制。
-- 修改脚本后须同时更新版本记录、README 和自测；不得提交运行时生成的 Office/PDF/PNG 文件。
+- Skill / scripts：`2.0.0`（`run.py --version`、`pptx_adapt.py --version`）。
+- 提交内容全部为文本文件（SKILL/README/文档、Python 脚本、JSON schema/示例），不含二进制 Office/PDF 产物或预生成正式答案。
