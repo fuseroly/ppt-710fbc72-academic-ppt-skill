@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import glob
 import hashlib
 import json
 import os
@@ -80,7 +81,13 @@ def find_libreoffice(explicit=None):
             Path(r"C:\Program Files (x86)\LibreOffice\program\soffice.exe"),
         ])
     else:
-        candidates.extend([Path("/usr/bin/soffice"), Path("/usr/bin/libreoffice"), Path("/opt/libreoffice/program/soffice")])
+        candidates.extend([
+            Path("/usr/bin/soffice"), Path("/usr/bin/libreoffice"), Path("/usr/local/bin/soffice"),
+            Path("/usr/lib/libreoffice/program/soffice"), Path("/opt/libreoffice/program/soffice"),
+            Path("/snap/bin/libreoffice"),
+        ])
+        for pattern in ("/opt/libreoffice*/program/soffice", "/app/libreoffice*/program/soffice", "/home/*/.local/lib/libreoffice/program/soffice"):
+            candidates.extend(Path(item) for item in sorted(glob.glob(pattern)))
     for candidate in candidates:
         if candidate.is_file():
             return candidate.resolve()
@@ -160,18 +167,44 @@ def export_powerpoint(pptx: Path, pdf: Path, timeout: int) -> dict:
     try:
         app = win32com.client.DispatchEx("PowerPoint.Application")
         version = str(app.Version)
-        presentation = app.Presentations.Open(str(pptx), ReadOnly=True, WithWindow=False)
-        pdf.parent.mkdir(parents=True, exist_ok=True)
-        presentation.SaveAs(str(pdf), 32)  # ppSaveAsPDF
-        presentation.Close()
-        presentation = None
-        if not pdf.is_file() or pdf.stat().st_size == 0:
-            raise RuntimeError("PowerPoint returned without producing a nonempty PDF")
+        last_error = None
+        exported = False
+        for with_window in (False, True):
+            try:
+                presentation = app.Presentations.Open(str(pptx), ReadOnly=True, WithWindow=with_window)
+                pdf.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    if pdf.exists():
+                        pdf.unlink()
+                except OSError:
+                    pass
+                presentation.SaveAs(str(pdf), 32)  # ppSaveAsPDF
+                if pdf.is_file() and pdf.stat().st_size > 0:
+                    exported = True
+                    break
+                last_error = RuntimeError("PowerPoint returned without producing a nonempty PDF")
+            except Exception as exc:
+                last_error = exc
+            finally:
+                if presentation is not None:
+                    try:
+                        presentation.Close()
+                    except Exception:
+                        pass
+                    presentation = None
+        if not exported:
+            raise RuntimeError(f"PowerPoint could not export PDF headlessly or with a window: {last_error}")
     finally:
         if presentation is not None:
-            presentation.Close()
+            try:
+                presentation.Close()
+            except Exception:
+                pass
         if app is not None:
-            app.Quit()
+            try:
+                app.Quit()
+            except Exception:
+                pass
         pythoncom.CoUninitialize()
     return {
         "engine": "powerpoint-com",
@@ -204,7 +237,8 @@ def planned_text_chunks(slide: dict) -> list[str]:
         for row in table.get("data") or []:
             chunks.extend(str(value) for value in row)
     for image in slide.get("images") or []:
-        chunks.append(image.get("caption", ""))
+        if image.get("caption_visible", True):
+            chunks.append(image.get("caption", ""))
     return [str(chunk) for chunk in chunks if compact(chunk)]
 
 

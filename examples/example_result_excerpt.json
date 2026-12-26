@@ -1,0 +1,104 @@
+{
+  "_warning": "ILLUSTRATIVE EXCERPT ONLY — synthetic text-only example, not an official case result and not a benchmark score.",
+  "example_only": true,
+  "case_id": "text-only-synthetic-example",
+  "status": "complete",
+  "status_note": "Shown only to illustrate the result shape; a run without a real renderer must be partial. Actual status is computed by run.py deliver/finalize.",
+  "route": "generate",
+  "language": "en",
+  "title": "Synthetic example: a deliberately artificial workflow",
+  "editable_pptx": "presentation.pptx",
+  "rendered_preview": "presentation.pdf",
+  "rendered_pdf": "presentation.pdf",
+  "speaker_notes": "speaker_notes.md",
+  "evidence_map": "evidence_map.json",
+  "slide_count": 3,
+  "slides": [
+    {
+      "no": 1,
+      "id": "S01",
+      "role": "title",
+      "title": "Synthetic example: a deliberately artificial workflow",
+      "claim": "",
+      "body": [],
+      "notes": "This is a text-only synthetic example. State that no real study is represented.",
+      "sources": [{"source_id": "source-01", "locator": "paper.md p.1, title", "quote": "Synthetic example paper (not a real study)"}],
+      "evidence": [{"type": "title", "source_id": "source-01", "locator": "paper.md p.1, title", "quote": "Synthetic example paper (not a real study)", "supports": "Report title and scope"}],
+      "figures": [],
+      "tables": [],
+      "charts": [],
+      "visual_count": 0,
+      "layout": "Title Slide",
+      "template_inheritance": "real"
+    },
+    {
+      "no": 2,
+      "id": "S02",
+      "role": "result",
+      "title": "The illustrative response is 42.0 arbitrary units",
+      "claim": "The synthetic response is 18% above the synthetic baseline.",
+      "body": ["These values are fixtures for interface testing only."],
+      "notes": "Read the value as a synthetic fixture, never as a real measurement; point to the source locator.",
+      "sources": [{"source_id": "source-01", "locator": "paper.md p.1, results", "quote": "Condition A reached 42.0 arbitrary units in the synthetic fixture."}],
+      "evidence": [{"type": "quote", "source_id": "source-01", "locator": "paper.md p.1, results", "quote": "Condition A reached 42.0 arbitrary units in the synthetic fixture.", "supports": "Claim and number"}],
+      "figures": [],
+      "tables": [],
+      "charts": [],
+      "visual_count": 0,
+      "layout": "Title and Content",
+      "template_inheritance": "real"
+    },
+    {
+      "no": 3,
+      "id": "S03",
+      "role": "conclusion",
+      "title": "The synthetic example only validates the interface",
+      "claim": "It cannot support real-world generalization.",
+      "body": ["A run without a real renderer must remain partial."],
+      "notes": "Close with the limitation and the reminder that this is an illustrative example.",
+      "sources": [{"source_id": "source-01", "locator": "paper.md p.1, limitations", "quote": "This example only validates the skill interface: it cannot support real-world generalization."}],
+      "evidence": [{"type": "quote", "source_id": "source-01", "locator": "paper.md p.1, limitations", "quote": "This example only validates the skill interface: it cannot support real-world generalization.", "supports": "Limitation"}],
+      "figures": [],
+      "tables": [],
+      "charts": [],
+      "visual_count": 0,
+      "layout": "Title and Content",
+      "template_inheritance": "real"
+    }
+  ],
+  "template_rule_map": [
+    {
+      "no": 1,
+      "slide_id": "S01",
+      "template_layout": "Title Slide",
+      "template_original": {"layout": "Title Slide"},
+      "applied": {"title": "Synthetic example: a deliberately artificial workflow"},
+      "rationale": "Title layout selected for the deck title and scope.",
+      "inheritance": {"template_preserved": true}
+    }
+  ],
+  "page_audit": [
+    {
+      "slide_id": "S01",
+      "main_line": {"status": "pass"},
+      "page_structure": {"status": "pass"},
+      "visual_citations": {"status": "pass"},
+      "speaking_logic": {"status": "pass"},
+      "template_constraints": {"status": "pass"},
+      "export_rendering": {"status": "pass"},
+      "status": "pass"
+    }
+  ],
+  "template_manifest": {"path": "default_template.pptx", "layout_count": 11, "theme_fonts": {"major_latin": "Calibri", "minor_latin": "Calibri"}},
+  "uncertainty": ["Synthetic text-only example; no target template was supplied and no real study is represented."],
+  "output_contract": {
+    "fields": [
+      {"name": "editable_pptx", "type": "file"},
+      {"name": "rendered_preview", "type": "file"},
+      {"name": "slide_evidence_map", "type": "object"},
+      {"name": "speaker_notes", "type": "file"},
+      {"name": "template_manifest", "type": "object"},
+      {"name": "uncertainty", "type": "array"}
+    ]
+  }
+}

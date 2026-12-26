@@ -1,4 +1,10 @@
-python-pptx>=1.0,<2
-PyMuPDF>=1.24,<2
-Pillow>=10,<14
-# Optional Windows-only renderer fallback: pywin32>=306; LibreOffice is preferred and sufficient.
+# Runtime dependencies for the academic PPT skill.
+# Playground Python 3.15 environment preinstalls these; versions are lower bounds.
+python-pptx>=1.0.0
+PyMuPDF>=1.24.0
+Pillow>=10.0.0
+lxml>=5.0.0
+# Optional only on Windows for the PowerPoint COM render fallback:
+# pywin32>=306
+# A real renderer (LibreOffice/soffice on Linux, or Microsoft PowerPoint on Windows)
+# is required for status=complete and real PDF/PNG previews.

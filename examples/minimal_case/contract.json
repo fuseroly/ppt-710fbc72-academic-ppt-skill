@@ -1,0 +1,10 @@
+{
+  "fields": [
+    {"name": "editable_pptx", "type": "file", "description": "editable presentation PPTX"},
+    {"name": "rendered_preview", "type": "file", "description": "real rendered PDF preview"},
+    {"name": "slide_evidence_map", "type": "object", "description": "per-slide evidence locators"},
+    {"name": "speaker_notes", "type": "file", "description": "speaker notes file"},
+    {"name": "template_manifest", "type": "object", "description": "template manifest"},
+    {"name": "uncertainty", "type": "array", "description": "honest limitations"}
+  ]
+}

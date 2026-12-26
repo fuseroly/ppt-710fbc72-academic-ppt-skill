@@ -1,72 +1,78 @@
-# 验证记录
+# TESTING — local synthetic validation
 
-## 范围
+All tests below use **synthetic, self-authored fixtures** (invented text, values and
+graphics). They are not official cases, hidden tests, whiteboards or leaderboard
+results. The fixtures live only in the development workspace and are not shipped in this
+Skill package.
 
-本文件记录提交前对**合成接口夹具**执行的本地工程测试。测试不包含组织方隐藏案例，不是正式测评，不报告或推测平台分数。运行生成的 PPTX/PDF/PNG 保存在任务工作目录，不进入文本型 Skill 提交包或公开仓库。
+## Test matrix and observed outcomes (v2.0.0)
 
-## 可复跑命令
+| Test fixture | What it exercises | Observed result |
+|---|---|---|
+| `e2e1` (old 3-slide smoke fixture: 6-field contract with `pptx_path`, `pdf_path`, `previews`, `evidence`, `status`, `uncertainties`) | generate route; contract inference; render | `complete`, 3 slides, 0 blocking, 0 unresolved contract fields, real PDF + 3 PNGs |
+| `generate` (English synthetic paper PDF with 2 figures + ruled table, 16:9 template with 2 example slides and master footer/date, 8-slide Chinese task, 12-field organizer-like contract) | generate route; figure caption/crop; table extraction; Chinese role titles/notes; 12 contract fields; template rule map/audit | `complete`, 8 slides, 0 blocking, 0 unresolved; native table + 2 figures; title 28 pt; all 12 fields filled; template manifest compact; only `talk_time` advisory (then improved notes) |
+| `chinese_pdf` (Chinese synthetic PDF, 5-slide Chinese task, 5-field contract) | Chinese extraction, sentence/heading/caption filters, Chinese title/clause handling, CJK rendering | `complete`, 5 slides, 0 blocking, 0 unresolved; Chinese text rendered; no fabrication; native template preserved |
+| `adapt` (Chinese 6-slide starting deck with 2 images, native table, native column chart, embedded notes → 16:9 template with footer/date chrome, 12-field contract) | adapt route; source object preservation; mixed exhibit layout; chrome clone; target inheritance; notes and source locators | `complete`, 6 slides, 0 blocking, 0 unresolved; `slide_evidence_map` has figure/table/chart evidence; template parts preserved; 2 covers/chrome/footer/date/slide number present; notes ≥160 chars |
+| `edit` (Chinese 6-slide starting deck; ops `set_title` slide 2 + `set_notes` slide 3) | edit route; object-preserving edit; plan sync; unchanged slides/parts preservation | `complete`, 6 slides, 0 blocking; `preserved_slides=[1,3,4,5,6]`, `modified_slides=[2]`; masters/layouts/theme preserved; `edit_log` present |
+| `edit_struct` (Chinese 6-slide starting deck; ops `set_title`, `delete_slide`, `reorder`, `add_slide` with notes) | structural edit; slide identity tracking; part-name collision after delete; plan rebuild; render audit | `complete`, 6 slides, 0 blocking; titles order correct; `slide_identity=[1,2,4,3,"new-1",6]`; preserved `[1,4,3,6]`, modified `[2]`, created `new-1`, deleted `[5]`; notes all present; only short-notes advisory |
+| `blank_pdf` (4-page image/blank PDF, no extractable text, 4-slide task) | no-text/OCR honesty; placeholders; explicit `source_exempt`; uncertainties | `complete` mechanically only with explicit `source_exempt` placeholders and warnings `pages_without_text` / OCR required; no invented scientific claim, number or caption; status is not a scientific-completeness claim |
+| `no_template` (English paper PDF only, 3-slide task) | default template fallback; uncertainty | `complete` mechanically with explicit uncertainty: default template used, hidden-target inheritance cannot be matched |
+| `contract_file` (case with `"output_contract": "contract.json"` + intentionally unknown field `unknown_metric`) | contract file resolution; unknown-field honesty | known fields resolved, `unknown_metric` in `unresolved_contract_fields`, `status=partial`, 0 blocking |
+| Render failure (`--engine libreoffice` on Windows host without LibreOffice) | renderer unavailable honesty | `partial`; `verification.blocking` includes `render.export_failed` + `requirement.render_confirmed`; no PDF/PNG created; uncertainty records failure |
+| Negative build checks (from self-test) | missing image path, body font size 10 below floor | builder rejects as expected (non-zero), no fake image / no unreadable forced text |
+| `self_test.py` smoke | end-to-end synthetic template + PDF via new/legacy CLIs | run per command below; no official data involved |
+
+Notes:
+
+- `result.json` for the 8-slide generate case is ~130 KB with full per-page evidence,
+  rule map, page audit and contract mirror; the compact `template_manifest` is ~7.5 KB.
+- On Windows local tests used PowerPoint COM (`WithWindow=False` then `True` fallback)
+  because LibreOffice is not installed. On Playground Linux the renderer search prefers
+  `soffice`/`libreoffice` headless.
+- Intermittent local PowerPoint COM `Presentation.Close` failures were handled by
+  exporting inside a safe retry loop (close errors ignored when a nonempty PDF exists).
+- `result.json` status is downgraded on any blocking issue, render failure, unresolved
+  contract field or unrecognized contract; partial results carry reasons.
+
+## Reproduce the synthetic smoke test
+
+From the skill root (uses a temporary or specified empty work directory; requires
+`python-pptx` and `PyMuPDF`):
 
 ```bash
-# 结构与异常路径；缺少 PDF/PNG 时应诚实降级为 partial
-python scripts/self_test.py --workdir /tmp/ppt-skill-structural
-
-# 完整真实渲染；按环境选择 libreoffice 或 powerpoint
-python scripts/self_test.py --workdir /tmp/ppt-skill-render --render --engine libreoffice
+python scripts/self_test.py --workdir /tmp/ppt-self-test --render --engine auto
+# or without --render to verify honest partial when no PDF exists:
+python scripts/self_test.py --workdir /tmp/ppt-self-test-norender
 ```
 
-Windows 本地 PowerPoint 备选需先安装可选依赖 `pywin32`，然后使用 `--engine powerpoint`。`pip --target` 安装的 pywin32 需要其标准 `pywin32_bootstrap` 初始化；渲染器已处理该情况。
+The self-test creates a synthetic 3-slide template/PDF input, a 3-slide plan and checks
+that a missing image and a below-floor font size are rejected. It is a smoke test, not
+the full fixture matrix above.
 
-## 本地环境
+## Reproduce a manual local run (with your own synthetic input)
 
-| 项目 | 实际值 |
-|---|---|
-| OS | Windows 11 10.0.26300 |
-| Python | 3.15.2 |
-| python-pptx | 1.0.2 |
-| PyMuPDF | 1.28.2 |
-| Pillow | 13.0.0 |
-| 真实渲染器 | Microsoft PowerPoint 16.0，COM `SaveAs(..., ppSaveAsPDF)` |
-| LibreOffice | 本机未安装，因此 LibreOffice 分支未在本机实测 |
+```bash
+python scripts/run.py prepare --case /tmp/case/input/case.json \
+  --workdir /tmp/case/work --output-dir /tmp/case/output
+# read /tmp/case/work/case_brief.md, outline.json, deck_plan.json; edit/curate
+python scripts/run.py deliver --case /tmp/case/input/case.json \
+  --workdir /tmp/case/work --output-dir /tmp/case/output
+python scripts/run.py check --case /tmp/case/input/case.json \
+  --workdir /tmp/case/work --output-dir /tmp/case/output --strict
+```
 
-## 测试覆盖与结果
+Inspect `output/rendered/contact_sheet.png` and `output/result.json` after delivery.
+For an edit task write `work/edit_ops.json`; for layout changes edit
+`work/deck_plan.json` before delivery.
 
-| 检查 | 结果 |
-|---|---|
-| 4 个 Python 脚本 AST 语法解析 | 通过 |
-| `inspect-case`：实际文件清单、SHA-256、约束字段、output_contract | 通过 |
-| `inspect-template`：1 个 master、11 个 layouts、示例页与主题审计 | 通过 |
-| `extract-pptx`：起始 deck 的文本、形状和备注接口 | 通过 |
-| `pdf_materials extract`：1 页实际 PDF 文本与页码标记 | 通过，无无文本页 |
-| `pdf_materials crop`：220 dpi 原始图区域裁剪及来源哈希 | 通过 |
-| 缺失图片负向用例 | 按预期 `FileNotFoundError`，拒绝构建 |
-| 10 pt 正文负向用例（下限 16 pt） | 按预期 `ValueError`，拒绝构建 |
-| 三页 PPTX 构建 | 通过；覆盖标题、图文并排、文字+原生表格 |
-| 原生 layout/master 继承 | 3/3 页通过 |
-| 来源、讲稿、标题/正文、页边界、图片比例结构检查 | 0 错误、0 警告 |
-| PowerPoint PDF 导出 | 通过；最终第二轮导出实测 10.075 秒 |
-| PDF/PNG 渲染检查总耗时 | 最终第二轮 11.121 秒；仅为该阶段实测，不是全流程耗时 |
-| PDF 与 PPTX 页数 | 3 = 3 |
-| 标题、全部正文/表格/题注、数值 token、空白页、越界文本检查 | 0 错误、0 警告 |
-| 实际 PDF 字体 | Calibri、Calibri-Bold 的嵌入子集 |
-| 最终 output_contract | 8 个示例字段全部解析，无 unresolved 字段；覆盖易混淆的 PDF/证据/讲稿/页数字段 |
-| 版本绑定 | 重建后旧渲染报告触发 2 个一致性错误并降级；重新渲染后 0 一致性错误 |
-| 构建前最小结果 | 无计划、无产物时仍生成含正确 case_id 的 `partial` result.json |
-| 最终状态 | `complete` |
-| 无渲染分支 | `partial`；`presentation_pdf_path` 保持未解析，缺失项与降级原因明确 |
-| 联系表人工视觉复核 | 无遮挡、无图表拉伸、无重复题注、文字与表格可读 |
+## Known local gaps / not covered
 
-## 视觉复核记录
-
-查看真实 PowerPoint 导出后的 `rendered/contact_sheet.png` 和关键页面：
-
-- 标题页标题与副标题完整，来源页脚未越界。
-- 图文页标题、主张、两条项目、原始线图和单个外部题注均可见；线图保持原始比例。
-- 表格页文字、两行数据与单位可读；表格仍是 PPTX 原生单元格，而非截图。
-- 整册无旧示例页残留、无空白页、无图注重复。
-
-## 不能由该测试推出的结论
-
-- 合成夹具不能证明隐藏论文上的科学正确性或相对基础 Agent 的增益。
-- 本地 PowerPoint 渲染成功不能证明 LibreOffice 在所有字体/模板下完全一致；正式环境必须重新导出并读取实际 `render_report.json`。
-- 结构检查、文本提取和页面边界检查不能替代原文事实核对及逐页视觉检查。
-- 动画、SmartArt、特殊第三方主题和复杂矢量对象不在合成测试覆盖范围内；遇到这些元素应保留原生对象并明确检查或记录限制。
+- No OCR engine bundled: an image-only PDF is flagged, not OCR'd. A real vision/OCR tool
+  must read it or the output stays partial/placeholder.
+- No LibreOffice on the local Windows development host; Linux headless LibreOffice export
+  was verified by code path/search but not on this Windows machine (PowerPoint COM was
+  used for actual local renders).
+- Figure/caption heuristics were tested on synthetic ruled figures/tables and body-text
+  references; real papers with multi-panel captions or exotic layouts need agent review.
+- No official case inputs, hidden whiteboards, or benchmark scores were accessed or
+  fabricated. Official results are computed by the Playground platform.
